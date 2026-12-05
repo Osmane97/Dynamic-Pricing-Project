@@ -2,6 +2,10 @@
 
 An end-to-end data pipeline that tracks the prices of best-selling graphics cards on Amazon UK. A Python scraper runs every 6 hours, loads the results into BigQuery, dbt turns the raw scrapes into a dimension and a fact table, and a Power BI dashboard shows prices, price drops and price history.
 
+**Why:** GPU prices move often, and sellers list the same card at very different prices. The pipeline answers three questions for a buyer or a pricing analyst: what does each card cost now, what is the lowest it has been, and which cards just dropped in price. It is the same pattern a retailer uses for competitor price monitoring.
+
+**Stack:** Python · Selenium · GitHub Actions · BigQuery · dbt · Power BI · Workload Identity Federation
+
 **[Live data toolkit](https://osmane97.github.io/Dynamic-Pricing-Project/)**: architecture, lineage, call graph, data model, data quality and catalog, generated from the running pipeline.
 
 ![Power BI dashboard](docs/dashboard.png)
@@ -44,6 +48,18 @@ Tests cover unique and non-null keys, the relationship from `fct_prices` to `dim
 | Latest / Lowest Price | Per product, in the product table |
 
 The dashboard is saved as a Power BI Project (PBIP), so the report and the semantic model, including the DAX measures, are plain text files that can be read and diffed in git.
+
+## Design decisions
+
+| Decision | Why | Trade-off |
+|---|---|---|
+| ELT: load raw data, transform in dbt | Raw rows are never lost, so a parsing mistake is fixed in a dbt model and everything is rebuilt; the transformations are tested, versioned SQL | Raw values are messy, so nobody queries the raw table directly |
+| Load jobs with append, partitioned by day and clustered by `asin` | Free in the sandbox, one atomic batch per run, and queries by date or product scan less data | Not real-time, which is fine at four runs a day |
+| Star schema: `dim_product` + `fct_prices` | Specs change rarely and prices change every run; Power BI works best with a star | `dim_product` keeps only the latest specs (Type 1) |
+| Keyless authentication (Workload Identity Federation) | No long-lived key file that could leak | Harder to set up than a service-account key |
+| Dashboard saved as PBIP | Report and DAX measures are text files that can be reviewed in Git | Import mode: data is as fresh as the last refresh |
+
+**From ETL to ELT.** The first version transformed the data in Python and wrote it to a MySQL container inside the GitHub runner. Every run finished green, but the runner is deleted after each job, so none of the data survived. Rebuilding it as ELT on BigQuery fixed that, and taught the main lesson of the project: monitor the data, not only the job status.
 
 ## Project structure
 
@@ -112,3 +128,10 @@ python toolkit/build.py        # writes docs/index.html
 - **Free tier:** the project runs in the BigQuery sandbox, so daily partitions expire after 60 days and data is loaded with load jobs instead of streaming inserts.
 - **Product names:** sellers write the same GPU in different ways (for example "NVIDIA GeForce RTX 5080" and "GeForce RTX 5080"), and names are shown as Amazon lists them.
 - **Scraping:** Amazon changes its page layout from time to time, which can break the CSS selectors in `src/scraper/amazon.py`.
+
+## Next steps
+
+- Make `fct_prices` incremental on `scrape_time` (blocked in the sandbox, which does not allow DML).
+- Trigger the dbt build after a successful load instead of on a separate schedule, so a failed scrape never leads to a silent dbt run.
+- Add a CI workflow that runs lint and tests on every pull request.
+- Convert prices to one currency with a daily exchange-rate table.
